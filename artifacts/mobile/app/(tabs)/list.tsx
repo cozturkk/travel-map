@@ -8,14 +8,17 @@ import {
   Animated,
   Dimensions,
   FlatList,
+  KeyboardAvoidingView,
   Modal,
   PanResponder,
   Platform,
+  Pressable,
   RefreshControl,
   ScrollView,
   SectionList,
   StyleSheet,
   Text,
+  TextInput,
   TouchableOpacity,
   View,
 } from "react-native";
@@ -227,11 +230,13 @@ function TripCard({
   onPhotoPress,
   onRemovePhoto,
   onDeadPhoto,
+  onEditCity,
 }: {
   item: ChronoEntry;
   onPhotoPress: (ids: string[], index: number) => void;
   onRemovePhoto?: (id: string) => void;
   onDeadPhoto?: (id: string) => void;
+  onEditCity?: (item: ChronoEntry) => void;
 }) {
   const colors = useColors();
   const flag = countryToFlag(item.country);
@@ -241,14 +246,27 @@ function TripCard({
     <View style={[styles.tripCard, { backgroundColor: colors.card }]}>
       <View style={styles.tripCardHeader}>
         <Text style={styles.tripFlag}>{flag}</Text>
-        <View style={styles.tripTitleWrap}>
-          <Text style={[styles.tripCity, { color: colors.foreground }]} numberOfLines={1}>
-            {item.city}
-          </Text>
+        <Pressable
+          style={styles.tripTitleWrap}
+          onPress={onEditCity ? () => onEditCity(item) : undefined}
+          disabled={!onEditCity}
+          accessibilityRole="button"
+          accessibilityLabel={`Rename ${item.city}`}
+          hitSlop={6}
+        >
+          <View style={styles.tripCityRow}>
+            <Text
+              style={[styles.tripCity, { color: colors.foreground, flexShrink: 1 }]}
+              numberOfLines={1}
+            >
+              {item.city}
+            </Text>
+            {onEditCity && <Ionicons name="pencil" size={13} color={colors.mutedForeground} />}
+          </View>
           <Text style={[styles.tripMeta, { color: colors.mutedForeground }]} numberOfLines={1}>
             {item.country} · {fmtMonth(item.lastDate)}
           </Text>
-        </View>
+        </Pressable>
         <View style={[styles.countPill, { backgroundColor: colors.muted }]}>
           <Text style={[styles.countPillText, { color: colors.mutedForeground }]}>
             {n} {n === 1 ? "photo" : "photos"}
@@ -262,6 +280,149 @@ function TripCard({
         onDead={onDeadPhoto}
       />
     </View>
+  );
+}
+
+// ─── Edit city sheet ─────────────────────────────────────────────────────────
+// Reverse geocoding is often more precise than the city a traveller would
+// name (a district, a suburb). Renaming a trip folds it into the right city;
+// picking a city that already has a card merges the two.
+
+function EditCitySheet({
+  entry,
+  otherCities,
+  isRenamed,
+  onSave,
+  onRestore,
+  onClose,
+}: {
+  entry: ChronoEntry | null;
+  otherCities: string[];
+  isRenamed: boolean;
+  onSave: (toCity: string) => void;
+  onRestore: () => void;
+  onClose: () => void;
+}) {
+  const colors = useColors();
+  const insets = useSafeAreaInsets();
+  const [name, setName] = useState("");
+
+  useEffect(() => {
+    if (entry) setName(entry.city);
+  }, [entry]);
+
+  if (!entry) return null;
+
+  const trimmed = name.trim();
+  const canSave = trimmed.length > 0 && trimmed !== entry.city;
+  const mergesInto = otherCities.find((c) => c.toLowerCase() === trimmed.toLowerCase());
+
+  return (
+    <Modal visible transparent animationType="slide" onRequestClose={onClose}>
+      <KeyboardAvoidingView
+        style={styles.sheetBackdrop}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+      >
+        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} accessibilityLabel="Close" />
+        <View
+          style={[
+            styles.sheet,
+            { backgroundColor: colors.card, paddingBottom: Math.max(insets.bottom, 16) + 8 },
+          ]}
+        >
+          <View style={[styles.sheetHandle, { backgroundColor: colors.border }]} />
+          <Text style={[styles.sheetTitle, { color: colors.foreground }]}>Rename city</Text>
+          <Text style={[styles.sheetSubtitle, { color: colors.mutedForeground }]}>
+            {countryToFlag(entry.country)} {entry.country} · {entry.photoCount}{" "}
+            {entry.photoCount === 1 ? "photo" : "photos"}
+          </Text>
+
+          <TextInput
+            value={name}
+            onChangeText={setName}
+            placeholder="City name"
+            placeholderTextColor={colors.mutedForeground}
+            autoFocus
+            autoCorrect={false}
+            returnKeyType="done"
+            onSubmitEditing={() => canSave && onSave(mergesInto ?? trimmed)}
+            style={[
+              styles.sheetInput,
+              { color: colors.foreground, borderColor: colors.border, backgroundColor: colors.background },
+            ]}
+          />
+          <Text style={[styles.sheetHint, { color: colors.mutedForeground }]}>
+            {mergesInto
+              ? `Will merge into your ${mergesInto} trip.`
+              : "Pick a city below to merge with it, or type a new name."}
+          </Text>
+
+          {otherCities.length > 0 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={styles.sheetChips}
+            >
+              {otherCities.map((c) => {
+                const selected = mergesInto === c;
+                return (
+                  <Pressable
+                    key={c}
+                    onPress={() => {
+                      Haptics.selectionAsync();
+                      setName(c);
+                    }}
+                    style={[
+                      styles.sheetChip,
+                      {
+                        borderColor: selected ? colors.primary : colors.border,
+                        backgroundColor: selected ? colors.primary : "transparent",
+                      },
+                    ]}
+                  >
+                    <Text
+                      style={[
+                        styles.sheetChipText,
+                        { color: selected ? colors.primaryForeground : colors.foreground },
+                      ]}
+                    >
+                      {c}
+                    </Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          )}
+
+          <View style={styles.sheetButtons}>
+            <TouchableOpacity
+              onPress={onClose}
+              style={[styles.sheetBtn, { borderWidth: 1, borderColor: colors.border }]}
+            >
+              <Text style={[styles.sheetBtnText, { color: colors.foreground }]}>Cancel</Text>
+            </TouchableOpacity>
+            <TouchableOpacity
+              onPress={() => canSave && onSave(mergesInto ?? trimmed)}
+              disabled={!canSave}
+              style={[styles.sheetBtn, { backgroundColor: colors.primary, opacity: canSave ? 1 : 0.4 }]}
+            >
+              <Text style={[styles.sheetBtnText, { color: colors.primaryForeground }]}>
+                {mergesInto ? "Merge" : "Save"}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {isRenamed && (
+            <TouchableOpacity onPress={onRestore} style={styles.sheetRestore}>
+              <Text style={[styles.sheetRestoreText, { color: colors.mutedForeground }]}>
+                Restore original names
+              </Text>
+            </TouchableOpacity>
+          )}
+        </View>
+      </KeyboardAvoidingView>
+    </Modal>
   );
 }
 
@@ -284,13 +445,58 @@ function YearHeader({ year, entries }: { year: string; entries: ChronoEntry[] })
 export default function ListTab() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
-  const { permissionGranted, isLoading, progress, countries, photos, refresh, addMorePhotos, excludePhoto, reportDeadAsset } = useTravel();
+  const {
+    permissionGranted,
+    isLoading,
+    progress,
+    countries,
+    photos,
+    refresh,
+    addMorePhotos,
+    excludePhoto,
+    reportDeadAsset,
+    renameCity,
+    restoreCityNames,
+    isCityRenamed,
+  } = useTravel();
   const { homeCity } = useHomeCity();
 
   const [viewerState, setViewerState] = useState<{ ids: string[]; index: number } | null>(null);
   const openViewer = useCallback((ids: string[], index: number) => {
     setViewerState({ ids, index });
   }, []);
+
+  // City rename / merge
+  const [editingEntry, setEditingEntry] = useState<ChronoEntry | null>(null);
+  const openEditCity = useCallback((entry: ChronoEntry) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setEditingEntry(entry);
+  }, []);
+  // Merge targets: every other city already in this country (home included),
+  // most photographed first.
+  const editOtherCities = useMemo(() => {
+    if (!editingEntry) return [];
+    const country = countries.find((c) => c.country === editingEntry.country);
+    return (country?.cities ?? [])
+      .filter((c) => c.city !== editingEntry.city)
+      .sort((a, b) => b.photoCount - a.photoCount)
+      .map((c) => c.city);
+  }, [countries, editingEntry]);
+  const handleSaveCity = useCallback(
+    (toCity: string) => {
+      if (!editingEntry) return;
+      renameCity(editingEntry.country, editingEntry.city, toCity);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      setEditingEntry(null);
+    },
+    [editingEntry, renameCity]
+  );
+  const handleRestoreCity = useCallback(() => {
+    if (!editingEntry) return;
+    restoreCityNames(editingEntry.country, editingEntry.city);
+    Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+    setEditingEntry(null);
+  }, [editingEntry, restoreCityNames]);
 
   const handleRemovePhoto = useCallback(
     (id: string) => {
@@ -422,6 +628,7 @@ export default function ListTab() {
             onPhotoPress={openViewer}
             onRemovePhoto={handleRemovePhoto}
             onDeadPhoto={reportDeadAsset}
+            onEditCity={openEditCity}
           />
         )}
         renderSectionHeader={({ section }) => <YearHeader year={section.year} entries={section.data} />}
@@ -473,6 +680,15 @@ export default function ListTab() {
           onClose={() => setViewerState(null)}
         />
       )}
+
+      <EditCitySheet
+        entry={editingEntry}
+        otherCities={editOtherCities}
+        isRenamed={editingEntry ? isCityRenamed(editingEntry.country, editingEntry.city) : false}
+        onSave={handleSaveCity}
+        onRestore={handleRestoreCity}
+        onClose={() => setEditingEntry(null)}
+      />
     </View>
   );
 }
@@ -548,6 +764,7 @@ const styles = StyleSheet.create({
   },
   tripFlag: { fontSize: 22, lineHeight: 28 },
   tripTitleWrap: { flex: 1 },
+  tripCityRow: { flexDirection: "row", alignItems: "center", gap: 6 },
   tripCity: { fontSize: 17, fontFamily: "Inter_600SemiBold" },
   tripMeta: { fontSize: 13, fontFamily: "Inter_400Regular", marginTop: 1 },
   countPill: {
@@ -558,6 +775,35 @@ const styles = StyleSheet.create({
   countPillText: { fontSize: 12, fontFamily: "Inter_500Medium" },
 
   photoStrip: { paddingHorizontal: 14, paddingBottom: 10, gap: 8 },
+
+  // Edit city sheet
+  sheetBackdrop: { flex: 1, justifyContent: "flex-end", backgroundColor: "rgba(0,0,0,0.55)" },
+  sheet: {
+    borderTopLeftRadius: 24,
+    borderTopRightRadius: 24,
+    paddingHorizontal: 20,
+    paddingTop: 10,
+  },
+  sheetHandle: { alignSelf: "center", width: 36, height: 4, borderRadius: 2, marginBottom: 14 },
+  sheetTitle: { fontSize: 20, fontFamily: "Inter_700Bold" },
+  sheetSubtitle: { fontSize: 13, fontFamily: "Inter_400Regular", marginTop: 4, marginBottom: 16 },
+  sheetInput: {
+    fontSize: 17,
+    fontFamily: "Inter_500Medium",
+    borderWidth: 1,
+    borderRadius: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 12,
+  },
+  sheetHint: { fontSize: 12, fontFamily: "Inter_400Regular", marginTop: 8 },
+  sheetChips: { gap: 8, paddingVertical: 14 },
+  sheetChip: { paddingHorizontal: 14, paddingVertical: 8, borderRadius: 18, borderWidth: 1 },
+  sheetChipText: { fontSize: 14, fontFamily: "Inter_500Medium" },
+  sheetButtons: { flexDirection: "row", gap: 10, marginTop: 6 },
+  sheetBtn: { flex: 1, alignItems: "center", paddingVertical: 13, borderRadius: 12 },
+  sheetBtnText: { fontSize: 15, fontFamily: "Inter_600SemiBold" },
+  sheetRestore: { alignSelf: "center", paddingVertical: 12, marginTop: 4 },
+  sheetRestoreText: { fontSize: 13, fontFamily: "Inter_500Medium", textDecorationLine: "underline" },
   thumb: { width: 84, height: 84, borderRadius: 12 },
 
   // Floating add button
