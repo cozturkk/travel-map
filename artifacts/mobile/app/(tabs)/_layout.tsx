@@ -1,7 +1,7 @@
 import { BlurView } from "expo-blur";
 import { isLiquidGlassAvailable } from "expo-glass-effect";
 import { Tabs } from "expo-router";
-import { Icon, Label, NativeTabs } from "expo-router/unstable-native-tabs";
+import { NativeTabs } from "expo-router/native-tabs";
 import { SymbolView } from "expo-symbols";
 import { Feather } from "@expo/vector-icons";
 import { Platform, StyleSheet, View, useColorScheme } from "react-native";
@@ -12,20 +12,20 @@ function NativeTabLayout() {
   return (
     <NativeTabs>
       <NativeTabs.Trigger name="index">
-        <Icon sf={{ default: "map", selected: "map.fill" }} />
-        <Label>Map</Label>
+        <NativeTabs.Trigger.Icon sf={{ default: "map", selected: "map.fill" }} />
+        <NativeTabs.Trigger.Label>Map</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="list">
-        <Icon sf={{ default: "list.bullet", selected: "list.bullet" }} />
-        <Label>Trips</Label>
+        <NativeTabs.Trigger.Icon sf={{ default: "list.bullet", selected: "list.bullet" }} />
+        <NativeTabs.Trigger.Label>Trips</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="inspire">
-        <Icon sf={{ default: "sparkles", selected: "sparkles" }} />
-        <Label>Inspire</Label>
+        <NativeTabs.Trigger.Icon sf={{ default: "sparkles", selected: "sparkles" }} />
+        <NativeTabs.Trigger.Label>Inspire</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
       <NativeTabs.Trigger name="profile">
-        <Icon sf={{ default: "person", selected: "person.fill" }} />
-        <Label>Profile</Label>
+        <NativeTabs.Trigger.Icon sf={{ default: "person", selected: "person.fill" }} />
+        <NativeTabs.Trigger.Label>Profile</NativeTabs.Trigger.Label>
       </NativeTabs.Trigger>
     </NativeTabs>
   );
@@ -74,7 +74,7 @@ function ClassicTabLayout() {
             isIOS ? (
               <SymbolView name="map.fill" tintColor={color} size={22} />
             ) : (
-              <Feather name="map" size={22} color={color} />
+              <Feather name="map" size={22} color={color as string} />
             ),
         }}
       />
@@ -86,7 +86,7 @@ function ClassicTabLayout() {
             isIOS ? (
               <SymbolView name="list.bullet" tintColor={color} size={22} />
             ) : (
-              <Feather name="list" size={22} color={color} />
+              <Feather name="list" size={22} color={color as string} />
             ),
         }}
       />
@@ -98,7 +98,7 @@ function ClassicTabLayout() {
             isIOS ? (
               <SymbolView name="sparkles" tintColor={color} size={22} />
             ) : (
-              <Feather name="star" size={22} color={color} />
+              <Feather name="star" size={22} color={color as string} />
             ),
         }}
       />
@@ -110,7 +110,7 @@ function ClassicTabLayout() {
             isIOS ? (
               <SymbolView name="person.fill" tintColor={color} size={22} />
             ) : (
-              <Feather name="user" size={22} color={color} />
+              <Feather name="user" size={22} color={color as string} />
             ),
         }}
       />

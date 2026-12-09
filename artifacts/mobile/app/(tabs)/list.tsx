@@ -29,7 +29,7 @@ import ScanProgress from "@/components/ScanProgress";
 
 const MediaLibrary =
   Platform.OS !== "web"
-    ? (require("expo-media-library") as typeof import("expo-media-library"))
+    ? (require("expo-media-library/legacy") as typeof import("expo-media-library/legacy"))
     : null;
 
 // ─── Helpers ────────────────────────────────────────────────────────────────

@@ -354,7 +354,7 @@ export default function MapTab() {
   const insets = useSafeAreaInsets();
   const { permissionGranted, isLoading, initialScanning, progress, countries, visitedCountryNames, photos, accessPrivileges, addMorePhotos } = useTravel();
 
-  const webviewRef = useRef<WebView>(null);
+  const webviewRef = useRef<WebView<{}>>(null);
   const iframeRef = useRef<any>(null);
 
   const [mapReady, setMapReady] = useState(false);

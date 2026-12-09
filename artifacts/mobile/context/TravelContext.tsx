@@ -16,7 +16,7 @@ import { announceNewTrips } from "@/utils/milestones";
 // Only import native-only modules on native platforms
 const MediaLibrary =
   Platform.OS !== "web"
-    ? (require("expo-media-library") as typeof import("expo-media-library"))
+    ? (require("expo-media-library/legacy") as typeof import("expo-media-library/legacy"))
     : null;
 const Location =
   Platform.OS !== "web"
@@ -375,7 +375,7 @@ function buildCountryTree(photos: PhotoAsset[]): CountryVisit[] {
 // reject or resolve to null for broken / iCloud-pending assets, so every
 // lookup is individually shielded (a single bad photo must never kill a scan).
 async function collectGpsPhotos(
-  assets: import("expo-media-library").Asset[]
+  assets: import("expo-media-library/legacy").Asset[]
 ): Promise<PhotoAsset[]> {
   if (!MediaLibrary) return [];
   const rawPhotos: PhotoAsset[] = [];
