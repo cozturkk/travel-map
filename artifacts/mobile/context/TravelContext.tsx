@@ -11,6 +11,7 @@ import React, {
 import { Alert, Platform } from "react-native";
 import { WORLD_CITIES, ROLLUP_RADIUS_KM, type WorldCity } from "@/data/worldCities";
 import { countryAt } from "@/utils/countryLookup";
+import { canonicalCountry } from "@/utils/countryNames";
 import { announceNewTrips } from "@/utils/milestones";
 
 // Only import native-only modules on native platforms
@@ -315,7 +316,7 @@ function captureTime(info: any): number {
 // The country/city a photo is grouped under in trips. Shared by the trip tree
 // and the city-rename overrides so both agree on what a "city" is.
 function photoCountry(photo: PhotoAsset): string {
-  return photo.country ?? "Unknown";
+  return canonicalCountry(photo.country) ?? "Unknown";
 }
 function photoCity(photo: PhotoAsset): string {
   return (
@@ -473,7 +474,7 @@ async function geocodePhotos(rawPhotos: PhotoAsset[], geoCache: GeoCache): Promi
 
     const apply = (e: GeoCacheEntry) => {
       clusterPhotos.forEach((p) => {
-        p.country = e.country;
+        p.country = canonicalCountry(e.country);
         p.city = e.city;
         p.region = e.region;
       });
@@ -662,14 +663,20 @@ export function TravelProvider({ children }: { children: React.ReactNode }) {
   const visiblePhotos = useMemo(() => {
     const drop = new Set([...excludedIds, ...deadIds]);
     const hasOverrides = Object.keys(cityOverrides).length > 0;
-    if (drop.size === 0 && !hasOverrides) return photos;
     const out: PhotoAsset[] = [];
     for (const p of photos) {
       if (drop.has(p.id)) continue;
+      // Photos saved by older scans may carry another spelling (Turkey vs
+      // Türkiye); fold them into one country everywhere.
+      const country = canonicalCountry(p.country);
       const renamed = hasOverrides
         ? cityOverrides[cityKey(photoCountry(p), photoCity(p))]
         : undefined;
-      out.push(renamed ? { ...p, city: renamed } : p);
+      out.push(
+        renamed || country !== p.country
+          ? { ...p, country, ...(renamed ? { city: renamed } : null) }
+          : p
+      );
     }
     return out;
   }, [photos, excludedIds, deadIds, cityOverrides]);

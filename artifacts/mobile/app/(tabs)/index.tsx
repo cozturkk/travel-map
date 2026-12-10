@@ -39,6 +39,7 @@ import { manualAddMilestone } from "@/utils/milestones";
 import { buildMonthMap, calcStreaks } from "@/utils/travelStats";
 import { WORLD_COUNTRIES } from "@/data/worldCountries";
 import { CC_JS, countryToFlag } from "@/utils/countryFlags";
+import { canonicalCountry, COUNTRY_ALIASES_JS } from "@/utils/countryNames";
 
 const MANUAL_VISITED_KEY = "manual_visited_v1";
 const TOTAL_COUNTRIES = 195;
@@ -56,7 +57,7 @@ const CONTINENT_MAP: Record<string, string> = {
   Maldives:"AS",Mongolia:"AS",Myanmar:"AS",Nepal:"AS",Oman:"AS",Pakistan:"AS",
   Palestine:"AS",Philippines:"AS",Qatar:"AS","Saudi Arabia":"AS",
   Singapore:"AS","South Korea":"AS","Sri Lanka":"AS",Syria:"AS",Taiwan:"AS",
-  Thailand:"AS",Turkey:"AS","United Arab Emirates":"AS",Uzbekistan:"AS",
+  Thailand:"AS",Turkey:"AS","Türkiye":"AS","United Arab Emirates":"AS",Uzbekistan:"AS",
   Vietnam:"AS",Yemen:"AS",
   Albania:"EU",Austria:"EU",Belarus:"EU",Belgium:"EU",
   "Bosnia and Herzegovina":"EU",Bulgaria:"EU",Croatia:"EU",
@@ -99,6 +100,7 @@ canvas{display:block;touch-action:none}
 <script src="https://cdn.jsdelivr.net/npm/d3@7/dist/d3.min.js"></script>
 <script>
 var CC=${CC_JS};
+var ALIAS=${COUNTRY_ALIASES_JS};
 function cF(code){if(!code||code.length!==2)return'';return code.toUpperCase().split('').map(function(c){return String.fromCodePoint(c.charCodeAt(0)+127397)}).join('')}
 function lookupFlag(name){if(!name)return'';var c=CC[name];if(c)return cF(c);var lo=name.toLowerCase(),ks=Object.keys(CC);for(var i=0;i<ks.length;i++){if(ks[i].toLowerCase()===lo)return cF(CC[ks[i]]);}var s=name.replace(/^(republic of |the |kingdom of |democratic republic of )/i,'').trim();if(CC[s])return cF(CC[s]);for(var j=0;j<ks.length;j++){var kl=ks[j].toLowerCase();if(ks[j].length>=5&&lo.indexOf(kl)!==-1)return cF(CC[ks[j]]);if(lo.length>=5&&kl.indexOf(lo)!==-1)return cF(CC[ks[j]]);}return'';}
 function sendUp(m){try{if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(m);else window.parent.postMessage(m,'*')}catch(e){}}
@@ -240,6 +242,11 @@ var GEO_CACHE_KEY='tm_geojson_v1';
 function applyGeo(data){
   document.getElementById('ld').style.display='none';
   features=data.features;
+  features.forEach(function(f){
+    // Rename to the app's country names so visited ones light up.
+    var raw=f.properties.ADMIN||f.properties.name||'';
+    if(ALIAS[raw]){f.properties.ADMIN=ALIAS[raw];f.properties.name=ALIAS[raw];}
+  });
   features.forEach(function(f){
     var n=f.properties.ADMIN||f.properties.name||'';
     if(n){try{var c=d3.geoCentroid(f);if(isFinite(c[0])&&isFinite(c[1]))centroids[n]={lng:c[0],lat:c[1]};}catch(e){}}
@@ -535,7 +542,7 @@ export default function MapTab() {
 
   useEffect(() => {
     AsyncStorage.getItem(MANUAL_VISITED_KEY).then((v) => {
-      if (v) setManuallyVisited(JSON.parse(v));
+      if (v) setManuallyVisited([...new Set((JSON.parse(v) as string[]).map((c) => canonicalCountry(c)))]);
     });
   }, []);
 
