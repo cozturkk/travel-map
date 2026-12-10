@@ -82,6 +82,15 @@ interface TravelContextType {
   excludePhoto: (id: string) => void;
   reportDeadAsset: (id: string) => void;
   accessPrivileges: "all" | "limited" | "none" | null;
+  // User renames of trip cities, so over-precise geocoding ("Beyoğlu") can be
+  // folded into the city the user actually means ("Istanbul"). Renaming to an
+  // existing city in the same country merges the two trips.
+  renameCity: (country: string, fromCity: string, toCity: string) => void;
+  // Undo every rename that ended up at this city: its photos go back to the
+  // geocoded names they had before.
+  restoreCityNames: (country: string, city: string) => void;
+  // True when at least one rename points at this city.
+  isCityRenamed: (country: string, city: string) => boolean;
 }
 
 const TravelContext = createContext<TravelContextType | null>(null);
@@ -95,6 +104,10 @@ const EXCLUDED_KEY = "excluded_photos_v1";
 // Assets that no longer resolve (deleted from the library); dropped lazily
 // at render time instead of rescanning for deletions.
 const DEAD_ASSETS_KEY = "dead_assets_v1";
+// User city renames: { "<country>|<geocoded city>": "<city to show>" }.
+// Kept separate from the results cache so renames survive rescans.
+const CITY_OVERRIDES_KEY = "city_overrides_v1";
+type CityOverrides = Record<string, string>;
 
 interface ScanState {
   lastScanTimestamp: number;
@@ -299,17 +312,30 @@ function captureTime(info: any): number {
   return Date.now();
 }
 
+// The country/city a photo is grouped under in trips. Shared by the trip tree
+// and the city-rename overrides so both agree on what a "city" is.
+function photoCountry(photo: PhotoAsset): string {
+  return photo.country ?? "Unknown";
+}
+function photoCity(photo: PhotoAsset): string {
+  return (
+    photo.city ??
+    photo.region ??
+    (typeof photo.latitude === "number" && typeof photo.longitude === "number"
+      ? `${photo.latitude.toFixed(1)}, ${photo.longitude.toFixed(1)}`
+      : "Unknown location")
+  );
+}
+function cityKey(country: string, city: string): string {
+  return `${country}|${city}`;
+}
+
 function buildCountryTree(photos: PhotoAsset[]): CountryVisit[] {
   const countryMap = new Map<string, Map<string, PhotoAsset[]>>();
 
   for (const photo of photos) {
-    const country = photo.country ?? "Unknown";
-    const city =
-      photo.city ??
-      photo.region ??
-      (typeof photo.latitude === "number" && typeof photo.longitude === "number"
-        ? `${photo.latitude.toFixed(1)}, ${photo.longitude.toFixed(1)}`
-        : "Unknown location");
+    const country = photoCountry(photo);
+    const city = photoCity(photo);
 
     if (!countryMap.has(country)) countryMap.set(country, new Map());
     const cityMap = countryMap.get(country)!;
@@ -530,6 +556,7 @@ export function TravelProvider({ children }: { children: React.ReactNode }) {
   const [photos, setPhotos] = useState<PhotoAsset[]>([]);
   const [excludedIds, setExcludedIds] = useState<string[]>([]);
   const [deadIds, setDeadIds] = useState<string[]>([]);
+  const [cityOverrides, setCityOverrides] = useState<CityOverrides>({});
   const scanningRef = useRef(false);
 
   useEffect(() => {
@@ -543,6 +570,11 @@ export function TravelProvider({ children }: { children: React.ReactNode }) {
     AsyncStorage.getItem(DEAD_ASSETS_KEY)
       .then((v) => {
         if (v) setDeadIds(JSON.parse(v));
+      })
+      .catch(() => {});
+    AsyncStorage.getItem(CITY_OVERRIDES_KEY)
+      .then((v) => {
+        if (v) setCityOverrides(JSON.parse(v));
       })
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -569,11 +601,78 @@ export function TravelProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const saveCityOverrides = useCallback(
+    (update: (prev: CityOverrides) => CityOverrides) => {
+      setCityOverrides((prev) => {
+        const next = update(prev);
+        AsyncStorage.setItem(CITY_OVERRIDES_KEY, JSON.stringify(next)).catch(() => {});
+        return next;
+      });
+    },
+    []
+  );
+
+  // Rename the city shown on a trip card. Every photo currently shown under
+  // `fromCity` moves to `toCity`, so renaming to a city that already has a
+  // card merges the two. Earlier renames that landed on `fromCity` follow
+  // along, so chains (Beyoğlu -> Pera -> Istanbul) collapse to one step.
+  const renameCity = useCallback(
+    (country: string, fromCity: string, toCity: string) => {
+      const to = toCity.trim();
+      if (!to || to === fromCity) return;
+      const prefix = `${country}|`;
+      saveCityOverrides((prev) => {
+        const next: CityOverrides = {};
+        for (const [k, v] of Object.entries(prev)) {
+          next[k] = k.startsWith(prefix) && v === fromCity ? to : v;
+        }
+        next[cityKey(country, fromCity)] = to;
+        // A rename back to a photo's own geocoded name is no rename at all.
+        for (const [k, v] of Object.entries(next)) {
+          if (k === cityKey(country, v)) delete next[k];
+        }
+        return next;
+      });
+    },
+    [saveCityOverrides]
+  );
+
+  const restoreCityNames = useCallback(
+    (country: string, city: string) => {
+      const prefix = `${country}|`;
+      saveCityOverrides((prev) => {
+        const next: CityOverrides = {};
+        for (const [k, v] of Object.entries(prev)) {
+          if (!(k.startsWith(prefix) && v === city)) next[k] = v;
+        }
+        return next;
+      });
+    },
+    [saveCityOverrides]
+  );
+
+  const isCityRenamed = useCallback(
+    (country: string, city: string) => {
+      const prefix = `${country}|`;
+      return Object.entries(cityOverrides).some(([k, v]) => k.startsWith(prefix) && v === city);
+    },
+    [cityOverrides]
+  );
+
   const visiblePhotos = useMemo(() => {
-    if (excludedIds.length === 0 && deadIds.length === 0) return photos;
     const drop = new Set([...excludedIds, ...deadIds]);
-    return photos.filter((p) => !drop.has(p.id));
-  }, [photos, excludedIds, deadIds]);
+    const hasOverrides = Object.keys(cityOverrides).length > 0;
+    if (drop.size === 0 && !hasOverrides) return photos;
+    const out: PhotoAsset[] = [];
+    for (const p of photos) {
+      if (drop.has(p.id)) continue;
+      const renamed = hasOverrides
+        ? cityOverrides[cityKey(photoCountry(p), photoCity(p))]
+        : undefined;
+      out.push(renamed ? { ...p, city: renamed } : p);
+    }
+    return out;
+  }, [photos, excludedIds, deadIds, cityOverrides]);
 
   const countries = useMemo(() => buildCountryTree(visiblePhotos), [visiblePhotos]);
 
@@ -841,6 +940,9 @@ export function TravelProvider({ children }: { children: React.ReactNode }) {
         excludePhoto,
         reportDeadAsset,
         accessPrivileges,
+        renameCity,
+        restoreCityNames,
+        isCityRenamed,
       }}
     >
       {children}
