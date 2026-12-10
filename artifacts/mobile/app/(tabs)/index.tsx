@@ -32,7 +32,8 @@ import { useColors } from "@/hooks/useColors";
 import { CountryVisit, useTravel } from "@/context/TravelContext";
 import PermissionGate from "@/components/PermissionGate";
 import ScanProgress from "@/components/ScanProgress";
-import ShareCard, { ShareStats } from "@/components/ShareCard";
+import ShareCard, { ShareStats, WrappedStats } from "@/components/ShareCard";
+import { useHomeCity } from "@/context/HomeCityContext";
 import { notify } from "@/lib/notifications";
 import { manualAddMilestone } from "@/utils/milestones";
 import { buildMonthMap, calcStreaks } from "@/utils/travelStats";
@@ -295,7 +296,60 @@ function handleMsg(e){
       autoRot=false;
       (function anim(){var p=Math.min(1,(Date.now()-t0)/900);rot[0]=s0[0]+(tgt[0]-s0[0])*p;rot[1]=s0[1]+(tgt[1]-s0[1])*p;draw();if(p<1)requestAnimationFrame(anim);})();
     }
+    else if(d.type==='snapshot'){snapshotGlobe(d.id||'all',d.countries);}
   }catch(err){}
+}
+
+// Rotation that faces the middle of the visited countries (the average of
+// their centroids on the unit sphere), so the share card shows the user's
+// travels rather than wherever the auto-spin happened to stop. Falls back to
+// the current rotation when nothing visited has a known centroid.
+function visitedCenterRotation(vis){
+  var x=0,y=0,z=0,k=0;
+  for(var n in vis){
+    var ce=centroids[n];if(!ce)continue;
+    var la=ce.lat*Math.PI/180,lo=ce.lng*Math.PI/180;
+    x+=Math.cos(la)*Math.cos(lo);y+=Math.cos(la)*Math.sin(lo);z+=Math.sin(la);k++;
+  }
+  if(!k)return [rot[0],rot[1]];
+  var lng=Math.atan2(y,x)*180/Math.PI;
+  var lat=Math.atan2(z,Math.sqrt(x*x+y*y))*180/Math.PI;
+  return [-lng,-Math.max(-35,Math.min(35,lat*0.8))];
+}
+
+// Share-card snapshot: redraw the globe offscreen at the size the card draws
+// it, facing the user's travels, on a transparent background (no labels),
+// so the share card can composite it over its own backdrop.
+// countries (optional) highlights just that list, e.g. this year trips.
+function snapshotGlobe(id,countries){
+  try{
+    if(!features.length){sendUp(JSON.stringify({type:'globeSnapshot',id:id,data:null}));return;}
+    var vis=visited;
+    if(countries){vis={};for(var c=0;c<countries.length;c++)vis[countries[c]]=true;}
+    var S=820,R=S*0.47;
+    var oc=document.createElement('canvas');oc.width=S;oc.height=S;
+    var o=oc.getContext('2d');
+    var p=d3.geoOrthographic().scale(R).translate([S/2,S/2]).clipAngle(90).precision(0.2).rotate(visitedCenterRotation(vis));
+    var gp=d3.geoPath().projection(p).context(o);
+    o.beginPath();gp({type:'Sphere'});
+    var g=o.createRadialGradient(S*0.42,S*0.38,R*0.05,S/2,S/2,R);
+    g.addColorStop(0,'#1E3A5F');g.addColorStop(1,'#0A1628');
+    o.fillStyle=g;o.fill();
+    o.beginPath();gp(grat);
+    o.strokeStyle='rgba(255,255,255,0.05)';o.lineWidth=1.2;o.stroke();
+    for(var i=0;i<features.length;i++){
+      var f=features[i],n=f.properties.ADMIN||f.properties.name||'';
+      o.beginPath();gp(f);
+      o.fillStyle=vis[n]?'rgba(251,146,60,0.95)':'rgba(48,80,130,0.72)';
+      o.fill();
+      o.strokeStyle='rgba(100,150,210,0.30)';o.lineWidth=1;o.stroke();
+    }
+    o.beginPath();gp({type:'Sphere'});
+    o.strokeStyle='rgba(96,165,250,0.28)';o.lineWidth=3;o.stroke();
+    sendUp(JSON.stringify({type:'globeSnapshot',id:id,data:oc.toDataURL('image/png')}));
+  }catch(err){
+    sendUp(JSON.stringify({type:'globeSnapshot',id:id,data:null}));
+  }
 }
 document.addEventListener('message',handleMsg);
 window.addEventListener('message',handleMsg);
@@ -353,6 +407,7 @@ export default function MapTab() {
   const colors = useColors();
   const insets = useSafeAreaInsets();
   const { permissionGranted, isLoading, initialScanning, progress, countries, visitedCountryNames, photos, accessPrivileges, addMorePhotos } = useTravel();
+  const { homeCity } = useHomeCity();
 
   const webviewRef = useRef<WebView<{}>>(null);
   const iframeRef = useRef<any>(null);
@@ -365,6 +420,14 @@ export default function MapTab() {
   );
 
   const [shareVisible, setShareVisible] = useState(false);
+  // Globe snapshots (PNG data URIs) for the share cards, by id: "all" (every
+  // visited country) and "year" (this year's only). Missing = stats only.
+  const [globeSnapshots, setGlobeSnapshots] = useState<Record<string, string | null>>({});
+  const shareWaitRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingSnapsRef = useRef<Set<string>>(new Set());
+  useEffect(() => () => {
+    if (shareWaitRef.current) clearTimeout(shareWaitRef.current);
+  }, []);
   const travelMonthMap = useMemo(() => buildMonthMap(photos), [photos]);
   const travelStreaks = useMemo(() => calcStreaks(travelMonthMap), [travelMonthMap]);
   const shareStats = useMemo<ShareStats>(() => {
@@ -407,6 +470,45 @@ export default function MapTab() {
       travelingSince,
     };
   }, [allVisited, countries, photos, manuallyVisited, visitedCountryNames]);
+
+  // "Year Wrapped": only this calendar year's travels, counted from photo
+  // capture dates (manually-marked countries have no date, so they're left
+  // out). The home city is skipped so everyday photos don't top the list.
+  const wrappedStats = useMemo<WrappedStats>(() => {
+    const year = new Date().getFullYear();
+    const startOfYear = new Date(year, 0, 1).getTime();
+    const firstSeen = new Map<string, number>();
+    for (const p of photos) {
+      if (!p.country) continue;
+      const prev = firstSeen.get(p.country);
+      if (prev === undefined || p.creationTime < prev) firstSeen.set(p.country, p.creationTime);
+    }
+    const countrySet = new Set<string>();
+    const cityCounts = new Map<string, number>();
+    let photoCount = 0;
+    for (const p of photos) {
+      if (!p.country || p.creationTime < startOfYear) continue;
+      photoCount++;
+      countrySet.add(p.country);
+      if (p.city && !(homeCity && p.country === homeCity.country && p.city === homeCity.city)) {
+        cityCounts.set(p.city, (cityCounts.get(p.city) ?? 0) + 1);
+      }
+    }
+    const countryList = [...countrySet];
+    return {
+      year,
+      countryList,
+      countries: countryList.length,
+      cities: cityCounts.size,
+      continents: new Set(countryList.map((c) => CONTINENT_MAP[c]).filter(Boolean)).size,
+      photos: photoCount,
+      newCountries: countryList.filter((c) => (firstSeen.get(c) ?? 0) >= startOfYear).length,
+      topCities: [...cityCounts.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, 3)
+        .map(([c]) => c),
+    };
+  }, [photos, homeCity]);
 
   const [detailCountry, setDetailCountry] = useState<CountryVisit | null>(null);
   const [detailModal, setDetailModal] = useState(false);
@@ -514,9 +616,46 @@ export default function MapTab() {
     return () => window.removeEventListener("message", handler);
   });
 
-  function handleMapMessage(msg: { type: string; country?: string; isVisited?: boolean }) {
+  // Share: ask the globe for its snapshots first (all-time, plus this year's
+  // when there are trips this year), then open the cards. If the globe
+  // doesn't answer quickly, open them anyway (stats only).
+  function openShare() {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    if (shareWaitRef.current) return;
+    setGlobeSnapshots({});
+    const ids = wrappedStats.countries > 0 ? ["all", "year"] : ["all"];
+    pendingSnapsRef.current = new Set(ids);
+    shareWaitRef.current = setTimeout(() => {
+      shareWaitRef.current = null;
+      pendingSnapsRef.current.clear();
+      setShareVisible(true);
+    }, 3000);
+    sendToMap({ type: "snapshot", id: "all" });
+    if (ids.includes("year")) {
+      sendToMap({ type: "snapshot", id: "year", countries: wrappedStats.countryList });
+    }
+  }
+
+  function handleMapMessage(msg: {
+    type: string;
+    country?: string;
+    isVisited?: boolean;
+    id?: string;
+    data?: string | null;
+  }) {
     if (msg.type === "mapReady") {
       setMapReady(true);
+    } else if (msg.type === "globeSnapshot") {
+      // Ignore late answers: the cards already opened without them.
+      const id = msg.id ?? "all";
+      if (!shareWaitRef.current || !pendingSnapsRef.current.has(id)) return;
+      pendingSnapsRef.current.delete(id);
+      setGlobeSnapshots((prev) => ({ ...prev, [id]: typeof msg.data === "string" ? msg.data : null }));
+      if (pendingSnapsRef.current.size === 0) {
+        clearTimeout(shareWaitRef.current);
+        shareWaitRef.current = null;
+        setShareVisible(true);
+      }
     } else if (msg.type === "countryTap" && msg.country) {
       const country = msg.country;
       if (allVisited.includes(country)) {
@@ -576,13 +715,16 @@ export default function MapTab() {
           >
             <Ionicons name="add-circle-outline" size={22} color={colors.primary} />
           </TouchableOpacity>
-          {!isLoading && allVisited.length > 0 && mapReady && (
+          {allVisited.length > 0 && mapReady && (
             <TouchableOpacity
-              onPress={() => { Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light); setShareVisible(true); }}
+              onPress={openShare}
+              accessibilityLabel="Share your travel map"
               activeOpacity={0.8}
-              style={styles.shareBtn}
+              style={styles.sharePill}
+              hitSlop={6}
             >
-              <Ionicons name="share-outline" size={20} color={colors.foreground} />
+              <Ionicons name="share-outline" size={16} color="#0F172A" />
+              <Text style={styles.sharePillText}>Share</Text>
             </TouchableOpacity>
           )}
         </View>
@@ -752,7 +894,13 @@ export default function MapTab() {
       <ShareCard
         visible={shareVisible}
         stats={shareStats}
-        onClose={() => setShareVisible(false)}
+        wrapped={wrappedStats.countries > 0 ? wrappedStats : null}
+        globeImage={globeSnapshots.all ?? null}
+        wrappedGlobeImage={globeSnapshots.year ?? null}
+        onClose={() => {
+          setShareVisible(false);
+          setGlobeSnapshots({});
+        }}
       />
 
       {/* ── "Did you visit?" modal ── */}
@@ -951,6 +1099,12 @@ const styles = StyleSheet.create({
     width: 36, height: 36, borderRadius: 18,
     alignItems: "center", justifyContent: "center",
   },
+  sharePill: {
+    flexDirection: "row", alignItems: "center", gap: 5,
+    height: 32, paddingHorizontal: 12, borderRadius: 16, marginLeft: 4,
+    backgroundColor: "#F59E0B",
+  },
+  sharePillText: { fontSize: 14, fontFamily: "Inter_600SemiBold", color: "#0F172A" },
 
   searchSheet: {
     borderTopLeftRadius: 24, borderTopRightRadius: 24,
